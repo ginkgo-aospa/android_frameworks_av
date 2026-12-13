@@ -7783,6 +7783,10 @@ status_t MediaCodec::connectToSurface(const sp<Surface> &surface, uint32_t *gene
                     new OnBufferReleasedListener(*generation, mBufferChannel);
             err = surfaceConnectWithListener(
                     surface, listener, "connectToSurface(reconnect-with-listener)");
+            if (err == OK) {
+                // Re-apply local Surface generation after disconnect() resets mGenerationNumber.
+                surface->setGenerationNumber(*generation);
+            }
         }
 
         if (err != OK) {
