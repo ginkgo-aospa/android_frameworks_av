@@ -4740,6 +4740,34 @@ status_t ACodec::setupAVCEncoderParameters(const sp<AMessage> &msg) {
                 break;
             }
         }
+
+        int32_t width = 0, height = 0;
+        if (msg->findInt32("width", &width) && msg->findInt32("height", &height)) {
+            int32_t level = 0;
+            if (!msg->findInt32("level", &level)) {
+                int rate = frameRate > 1.0f ? static_cast<int>(frameRate + 0.5f) : 1;
+                level = getAVCLevelFor(
+                        width, height, rate, bitrate,
+                        static_cast<OMX_VIDEO_AVCPROFILEEXTTYPE>(h264type.eProfile));
+            }
+            if (level != 0
+                    && verifySupportForProfileAndLevel(
+                            kPortIndexOutput, h264type.eProfile, level) == OK) {
+                h264type.eLevel = static_cast<OMX_VIDEO_AVCLEVELTYPE>(level);
+            } else {
+                for (OMX_VIDEO_AVCLEVELTYPE fallbackLevel : {
+                        OMX_VIDEO_AVCLevel52, OMX_VIDEO_AVCLevel51, OMX_VIDEO_AVCLevel5,
+                        OMX_VIDEO_AVCLevel42, OMX_VIDEO_AVCLevel41, OMX_VIDEO_AVCLevel4,
+                        OMX_VIDEO_AVCLevel32, OMX_VIDEO_AVCLevel31, OMX_VIDEO_AVCLevel3 }) {
+                    if ((level == 0 || fallbackLevel <= level)
+                            && verifySupportForProfileAndLevel(
+                                    kPortIndexOutput, h264type.eProfile, fallbackLevel) == OK) {
+                        h264type.eLevel = fallbackLevel;
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     ALOGI("setupAVCEncoderParameters with [profile: %s] [level: %s]",
@@ -4936,7 +4964,7 @@ status_t ACodec::setupHEVCEncoderParameters(
         return err;
     }
 
-    int32_t profile;
+    int32_t profile = 0;
     if (msg->findInt32("profile", &profile)) {
         int32_t level;
         if (!msg->findInt32("level", &level)) {
@@ -4950,6 +4978,43 @@ status_t ACodec::setupHEVCEncoderParameters(
 
         hevcType.eProfile = static_cast<OMX_VIDEO_HEVCPROFILETYPE>(profile);
         hevcType.eLevel = static_cast<OMX_VIDEO_HEVCLEVELTYPE>(level);
+    } else if (!mIsImage) {
+        if (verifySupportForProfileAndLevel(
+                    kPortIndexOutput, OMX_VIDEO_HEVCProfileMain, 0) == OK) {
+            hevcType.eProfile = OMX_VIDEO_HEVCProfileMain;
+        }
+
+        int32_t level = 0;
+        if (!msg->findInt32("level", &level)) {
+            int32_t width = 0, height = 0;
+            if (msg->findInt32("width", &width) && msg->findInt32("height", &height)) {
+                int64_t pixels = static_cast<int64_t>(width) * height;
+                if (pixels > 1920LL * 1080) {
+                    level = OMX_VIDEO_HEVCMainTierLevel5;
+                } else if (bitrate > 20000000) {
+                    level = OMX_VIDEO_HEVCMainTierLevel41;
+                } else {
+                    level = OMX_VIDEO_HEVCMainTierLevel4;
+                }
+            }
+        }
+        if (level != 0
+                && verifySupportForProfileAndLevel(
+                        kPortIndexOutput, hevcType.eProfile, level) == OK) {
+            hevcType.eLevel = static_cast<OMX_VIDEO_HEVCLEVELTYPE>(level);
+        } else {
+            for (OMX_VIDEO_HEVCLEVELTYPE fallbackLevel : {
+                    OMX_VIDEO_HEVCMainTierLevel51, OMX_VIDEO_HEVCMainTierLevel5,
+                    OMX_VIDEO_HEVCMainTierLevel41, OMX_VIDEO_HEVCMainTierLevel4,
+                    OMX_VIDEO_HEVCMainTierLevel31, OMX_VIDEO_HEVCMainTierLevel3 }) {
+                if ((level == 0 || fallbackLevel <= level)
+                        && verifySupportForProfileAndLevel(
+                                kPortIndexOutput, hevcType.eProfile, fallbackLevel) == OK) {
+                    hevcType.eLevel = fallbackLevel;
+                    break;
+                }
+            }
+        }
     }
     // TODO: finer control?
     if (mIsImage) {
@@ -4978,6 +5043,19 @@ status_t ACodec::setupHEVCEncoderParameters(
             (OMX_INDEXTYPE)OMX_IndexParamVideoHevc, &hevcType, sizeof(hevcType));
     if (err != OK) {
         return err;
+    }
+
+    if (!mIsImage
+            && hevcType.eProfile != OMX_VIDEO_HEVCProfileUnknown
+            && hevcType.eLevel != OMX_VIDEO_HEVCLevelUnknown) {
+        OMX_VIDEO_PARAM_PROFILELEVELTYPE profileLevel;
+        InitOMXParams(&profileLevel);
+        profileLevel.nPortIndex = kPortIndexOutput;
+        profileLevel.eProfile = hevcType.eProfile;
+        profileLevel.eLevel = hevcType.eLevel;
+        (void)mOMXNode->setParameter(
+                OMX_IndexParamVideoProfileLevelCurrent,
+                &profileLevel, sizeof(profileLevel));
     }
 
     err = configureImageGrid(msg, outputFormat);
